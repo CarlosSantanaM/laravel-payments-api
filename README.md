@@ -1,60 +1,117 @@
-<p align="center"><a href="https://laravel.com" target="_blank"><img src="https://raw.githubusercontent.com/laravel/art/master/logo-lockup/5%20SVG/2%20CMYK/1%20Full%20Color/laravel-logolockup-cmyk-red.svg" width="400" alt="Laravel Logo"></a></p>
+# Payments API
 
-<p align="center">
-<a href="https://github.com/laravel/framework/actions"><img src="https://github.com/laravel/framework/workflows/tests/badge.svg" alt="Build Status"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/dt/laravel/framework" alt="Total Downloads"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/v/laravel/framework" alt="Latest Stable Version"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/l/laravel/framework" alt="License"></a>
-</p>
+API REST de transações de pagamento feita com Laravel 12. Permite cadastrar, consultar, editar e remover transações, e enviar uma transação para processamento assíncrono por fila.
 
-## About Laravel
+## Stack
 
-Laravel is a web application framework with expressive, elegant syntax. We believe development must be an enjoyable and creative experience to be truly fulfilling. Laravel takes the pain out of development by easing common tasks used in many web projects, such as:
+- PHP 8.2+ e Laravel 12
+- SQLite (padrão), com filas no driver `database`
+- Pest para testes
 
-- [Simple, fast routing engine](https://laravel.com/docs/routing).
-- [Powerful dependency injection container](https://laravel.com/docs/container).
-- Multiple back-ends for [session](https://laravel.com/docs/session) and [cache](https://laravel.com/docs/cache) storage.
-- Expressive, intuitive [database ORM](https://laravel.com/docs/eloquent).
-- Database agnostic [schema migrations](https://laravel.com/docs/migrations).
-- [Robust background job processing](https://laravel.com/docs/queues).
-- [Real-time event broadcasting](https://laravel.com/docs/broadcasting).
+## Instalação
 
-Laravel is accessible, powerful, and provides tools required for large, robust applications.
+```bash
+git clone https://github.com/CarlosSantanaM/laravel-payments-api.git
+cd laravel-payments-api
+composer install
+cp .env.example .env
+php artisan key:generate
+touch database/database.sqlite
+php artisan migrate --seed
+php artisan serve
+```
 
-## Learning Laravel
+Para processar as transações enviadas, mantenha um worker rodando em outro terminal:
 
-Laravel has the most extensive and thorough [documentation](https://laravel.com/docs) and video tutorial library of all modern web application frameworks, making it a breeze to get started with the framework. You can also check out [Laravel Learn](https://laravel.com/learn), where you will be guided through building a modern Laravel application.
+```bash
+php artisan queue:work
+```
 
-If you don't feel like reading, [Laracasts](https://laracasts.com) can help. Laracasts contains thousands of video tutorials on a range of topics including Laravel, modern PHP, unit testing, and JavaScript. Boost your skills by digging into our comprehensive video library.
+## Endpoints
 
-## Laravel Sponsors
+Todas as rotas ficam sob `/api` e respondem em JSON.
 
-We would like to extend our thanks to the following sponsors for funding Laravel development. If you are interested in becoming a sponsor, please visit the [Laravel Partners program](https://partners.laravel.com).
+| Método | Rota                              | Descrição                           |
+|--------|-----------------------------------|-------------------------------------|
+| GET    | `/transactions`                   | Lista paginada, com filtros         |
+| POST   | `/transactions`                   | Cria uma transação                  |
+| GET    | `/transactions/{id}`              | Exibe uma transação                 |
+| PUT    | `/transactions/{id}`              | Atualiza (somente se `pending`)     |
+| DELETE | `/transactions/{id}`              | Remove (somente se `pending`)       |
+| POST   | `/transactions/{id}/process`      | Envia para a fila de processamento  |
 
-### Premium Partners
+### Listagem
 
-- **[Vehikl](https://vehikl.com)**
-- **[Tighten Co.](https://tighten.co)**
-- **[Kirschbaum Development Group](https://kirschbaumdevelopment.com)**
-- **[64 Robots](https://64robots.com)**
-- **[Curotec](https://www.curotec.com/services/technologies/laravel)**
-- **[DevSquad](https://devsquad.com/hire-laravel-developers)**
-- **[Redberry](https://redberry.international/laravel-development)**
-- **[Active Logic](https://activelogic.com)**
+Parâmetros opcionais: `status` (`pending`, `processing`, `paid`, `failed`), `method` (`pix`, `boleto`, `credit_card`, `debit_card`) e `per_page` (1 a 100, padrão 10).
 
-## Contributing
+```bash
+curl "http://localhost:8000/api/transactions?status=paid&method=pix&per_page=5"
+```
 
-Thank you for considering contributing to the Laravel framework! The contribution guide can be found in the [Laravel documentation](https://laravel.com/docs/contributions).
+### Criação
 
-## Code of Conduct
+```bash
+curl -X POST http://localhost:8000/api/transactions \
+  -H "Accept: application/json" -H "Content-Type: application/json" \
+  -d '{
+    "payer_name": "Maria Silva",
+    "payer_document": "12345678900",
+    "amount": 150.50,
+    "method": "pix",
+    "description": "Pedido #1",
+    "external_reference": "ORD-001"
+  }'
+```
 
-In order to ensure that the Laravel community is welcoming to all, please review and abide by the [Code of Conduct](https://laravel.com/docs/contributions#code-of-conduct).
+Resposta `201`:
 
-## Security Vulnerabilities
+```json
+{
+  "data": {
+    "id": 1,
+    "payer_name": "Maria Silva",
+    "payer_document": "12345678900",
+    "amount": 150.5,
+    "method": "pix",
+    "status": "pending",
+    "description": "Pedido #1",
+    "external_reference": "ORD-001",
+    "processed_at": null,
+    "created_at": "2025-11-20T14:00:00+00:00",
+    "updated_at": "2025-11-20T14:00:00+00:00"
+  }
+}
+```
 
-If you discover a security vulnerability within Laravel, please send an e-mail to Taylor Otwell via [taylor@laravel.com](mailto:taylor@laravel.com). All security vulnerabilities will be promptly addressed.
+### Processamento
 
-## License
+`POST /api/transactions/{id}/process` muda o status para `processing` e dispara um job. O job consulta um gateway simulado, que aprova valores até `PAYMENTS_GATEWAY_LIMIT` e recusa os demais.
 
-The Laravel framework is open-sourced software licensed under the [MIT license](https://opensource.org/licenses/MIT).
-# laravel-payments-api
+O ciclo de vida de uma transação é:
+
+```
+pending → processing → paid
+                     ↘ failed
+```
+
+O job tenta até 3 vezes. Se todas falharem, a transação é marcada como `failed`.
+
+## Testes
+
+```bash
+php artisan test
+```
+
+## Estrutura
+
+```
+app/
+├── Enums/          status e método de pagamento
+├── Http/
+│   ├── Controllers/
+│   ├── Requests/   validação
+│   └── Resources/  formato das respostas
+├── Jobs/           processamento assíncrono
+├── Models/
+└── Services/       gateway simulado
+```
