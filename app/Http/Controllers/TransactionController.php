@@ -2,116 +2,86 @@
 
 namespace App\Http\Controllers;
 
-use App\Models\Transaction;
+use App\Enums\TransactionStatus;
+use App\Http\Requests\ListTransactionsRequest;
+use App\Http\Requests\StoreTransactionRequest;
+use App\Http\Requests\UpdateTransactionRequest;
+use App\Http\Resources\TransactionResource;
 use App\Jobs\ProcessTransactionJob;
-use Illuminate\Http\Request;
+use App\Models\Transaction;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 use Illuminate\Http\Response;
 
 class TransactionController extends Controller
 {
-     /**
-     * Lista as transações (com filtro por status/método e paginação).
-     */
-    public function index(Request $request)
+    public function index(ListTransactionsRequest $request): AnonymousResourceCollection
     {
-        $query = Transaction::query();
+        $transactions = Transaction::query()
+            ->filter($request->safe()->only(['status', 'method']))
+            ->latest()
+            ->latest('id')
+            ->paginate($request->integer('per_page', config('payments.per_page')));
 
-        if ($request->has('status')){
-            $query->where('status', $request->get('status'));
+        return TransactionResource::collection($transactions);
+    }
+
+    public function show(Transaction $transaction): TransactionResource
+    {
+        return new TransactionResource($transaction);
+    }
+
+    public function store(StoreTransactionRequest $request): JsonResponse
+    {
+        $transaction = Transaction::create($request->validated())->refresh();
+
+        return (new TransactionResource($transaction))
+            ->response()
+            ->setStatusCode(Response::HTTP_CREATED);
+    }
+
+    public function update(UpdateTransactionRequest $request, Transaction $transaction): TransactionResource|JsonResponse
+    {
+        if (! $transaction->isPending()) {
+            return $this->onlyPending('editadas');
         }
 
-        if ($request->has('method')) {
-            $query->where('method', $request->get('method'));
+        $transaction->update($request->validated());
+
+        return new TransactionResource($transaction);
+    }
+
+    public function destroy(Transaction $transaction): Response|JsonResponse
+    {
+        if (! $transaction->isPending()) {
+            return $this->onlyPending('removidas');
         }
 
-        $transactions = $query
-        ->orderByDesc('created_at')
-        ->paginate(10);
-
-        return response()->json($transactions);
-    }
-
-    /**
-    * Retorna uma transação específica.
-    */
-    public function show(Transaction $transaction)
-    {
-        return response()->json($transaction);
-    }
-
-    /**
-     * Cria uma nova transação.
-     */
-    public function store(Request $request)
-    {
-        $data = $request->validate([
-            'payer_name' => 'required|string|max:255',
-            'payer_document' => 'nullable|string|max:20',
-            'amount' => 'required|numeric|min:0.01',
-            'method' => 'required|in:pix,boleto,credit_card,debit_card',
-            'description' => 'nullable|string|max:255',
-            'external_reference' => 'nullable|string|max:100|unique:transactions,external_reference',
-        ]);
-
-        $transaction = Transaction::create($data);
-
-        // recarrega do banco para pegar o status = 'pending'
-        $transaction->refresh();
-
-        return response()->json($transaction, Response::HTTP_CREATED);
-    }
-
-
-
-    /**
-     * Atualiza dados de uma transação.
-     * (não usamos aqui para mudar status/processed_at)
-     */
-    public function update(Request $request, Transaction $transaction)
-    {
-        $data = $request->validate([
-            'payer_name' => 'sometimes|required|string|max:255',
-            'payer_document' => 'nullable|string|max:20',
-            'amount' => 'sometimes|required|numeric|min:0.01',
-            'method' => 'sometimes|required|in:pix,boleto,credit_card,debit_card',
-            'description' => 'nullable|string|max:255',
-        ]);
-
-        $transaction->update($data);
-
-        return response()->json($transaction);
-    }
-
-    /**
-     * Remove uma transação.
-     */
-    public function destroy(Transaction $transaction)
-    {
         $transaction->delete();
 
-        return response()->json(null, Response::HTTP_NO_CONTENT);
+        return response()->noContent();
     }
 
-    /**
-     * Envia a transação para processamento (fila/job).
-     */
-    public function process(Transaction $transaction)
+    public function process(Transaction $transaction): JsonResponse
     {
-        if($transaction->status !== 'pending') {
-            return response()->json([
-                'message' => 'Só é possível processar transações pendentes.'
-            ], Response::HTTP_UNPROCESSABLE_ENTITY);
+        if (! $transaction->isPending()) {
+            return $this->onlyPending('processadas');
         }
 
-        $transaction->update(['status' => 'processing']);
+        $transaction->transitionTo(TransactionStatus::Processing);
 
-        //Dispara o Job que simula o processamento
         ProcessTransactionJob::dispatch($transaction);
 
         return response()->json([
             'message' => 'Transação enviada para processamento.',
-            'transaction' => $transaction,
-        ]);
+            'data' => new TransactionResource($transaction),
+        ], Response::HTTP_ACCEPTED);
+    }
 
+    private function onlyPending(string $action): JsonResponse
+    {
+        return response()->json([
+            'message' => "Só podem ser {$action} transações pendentes.",
+        ], Response::HTTP_UNPROCESSABLE_ENTITY);
     }
 }
