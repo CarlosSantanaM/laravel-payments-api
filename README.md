@@ -27,6 +27,10 @@ Para processar as transações enviadas, mantenha um worker rodando em outro ter
 php artisan queue:work
 ```
 
+## Tela de teste
+
+A rota `/` exibe uma página simples para criar, filtrar, processar e excluir transações usando a própria API. A lista é atualizada a cada 4 segundos, então o worker da fila precisa estar rodando para ver o status mudar de `processing` para `paid` ou `failed`.
+
 ## Endpoints
 
 Todas as rotas ficam sob `/api` e respondem em JSON.
