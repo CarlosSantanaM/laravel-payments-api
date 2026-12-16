@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Enums\TransactionStatus;
+use App\Exceptions\InvalidTransactionTransition;
 use App\Http\Requests\ListTransactionsRequest;
 use App\Http\Requests\StoreTransactionRequest;
 use App\Http\Requests\UpdateTransactionRequest;
@@ -64,11 +65,11 @@ class TransactionController extends Controller
 
     public function process(Transaction $transaction): JsonResponse
     {
-        if (! $transaction->isPending()) {
+        try {
+            $transaction->transitionTo(TransactionStatus::Processing);
+        } catch (InvalidTransactionTransition) {
             return $this->onlyPending('processadas');
         }
-
-        $transaction->transitionTo(TransactionStatus::Processing);
 
         ProcessTransactionJob::dispatch($transaction);
 

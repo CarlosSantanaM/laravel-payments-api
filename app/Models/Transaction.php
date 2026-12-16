@@ -56,20 +56,34 @@ class Transaction extends Model
     /**
      * Muda o status respeitando as transições permitidas.
      *
+     * A atualização é condicionada ao status atual no banco, então duas
+     * requisições simultâneas não conseguem aplicar a mesma transição.
+     *
      * @throws InvalidTransactionTransition
      */
     public function transitionTo(TransactionStatus $next): void
     {
-        if (! $this->status->canTransitionTo($next)) {
-            throw new InvalidTransactionTransition($this->status, $next);
+        $current = $this->status;
+
+        if (! $current->canTransitionTo($next)) {
+            throw new InvalidTransactionTransition($current, $next);
         }
 
-        $this->status = $next;
+        $changes = ['status' => $next->value];
 
         if (in_array($next, [TransactionStatus::Paid, TransactionStatus::Failed], true)) {
-            $this->processed_at = now();
+            $changes['processed_at'] = now();
         }
 
-        $this->save();
+        $updated = static::query()
+            ->whereKey($this->getKey())
+            ->where('status', $current->value)
+            ->update($changes);
+
+        if ($updated === 0) {
+            throw new InvalidTransactionTransition($current, $next);
+        }
+
+        $this->refresh();
     }
 }

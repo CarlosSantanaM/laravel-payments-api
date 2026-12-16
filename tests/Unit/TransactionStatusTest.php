@@ -20,3 +20,12 @@ it('lança exceção em transição inválida', function () {
 
     $transaction->transitionTo(TransactionStatus::Pending);
 })->throws(InvalidTransactionTransition::class);
+
+it('impede aplicar a mesma transição duas vezes', function () {
+    $transaction = Transaction::factory()->create();
+    $stale = Transaction::find($transaction->id);
+
+    $transaction->transitionTo(TransactionStatus::Processing);
+
+    $stale->transitionTo(TransactionStatus::Processing);
+})->throws(InvalidTransactionTransition::class);

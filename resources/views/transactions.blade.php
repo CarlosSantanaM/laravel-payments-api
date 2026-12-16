@@ -167,6 +167,11 @@
             const { data, meta } = await api(`/transactions?${params}`);
             state.lastPage = meta.last_page;
 
+            if (state.page > meta.last_page) {
+                state.page = Math.max(meta.last_page, 1);
+                return load();
+            }
+
             $('#rows').innerHTML = data.length
                 ? data.map(row).join('')
                 : '<tr><td colspan="7" class="empty">Nenhuma transação encontrada.</td></tr>';
