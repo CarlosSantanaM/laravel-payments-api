@@ -2,44 +2,55 @@
 
 namespace App\Jobs;
 
+use App\Enums\TransactionStatus;
 use App\Models\Transaction;
-use Illuminate\Bus\Queueable;
+use App\Services\PaymentGateway;
 use Illuminate\Contracts\Queue\ShouldQueue;
-use Illuminate\Foundation\Bus\Dispatchable;
-use Illuminate\Queue\InteractsWithQueue;
-use Illuminate\Queue\SerializesModels;
+use Illuminate\Foundation\Queue\Queueable;
 use Illuminate\Support\Facades\Log;
-
+use Throwable;
 
 class ProcessTransactionJob implements ShouldQueue
 {
-    use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
+    use Queueable;
 
-    public Transaction $transaction;
+    public int $tries = 3;
 
-    /**
-     * Create a new job instance.
-     */
-    public function __construct(Transaction $transaction)
+    /** @var array<int, int> */
+    public array $backoff = [5, 30];
+
+    public function __construct(public Transaction $transaction) {}
+
+    public function handle(PaymentGateway $gateway): void
     {
-        $this->transaction = $transaction;
+        $transaction = $this->transaction->fresh();
+
+        // Evita reprocessar caso o job seja entregue mais de uma vez.
+        if ($transaction === null || $transaction->status !== TransactionStatus::Processing) {
+            return;
+        }
+
+        $approved = $gateway->charge($transaction);
+
+        $transaction->transitionTo($approved ? TransactionStatus::Paid : TransactionStatus::Failed);
+
+        Log::info('Transação processada.', [
+            'transaction_id' => $transaction->id,
+            'status' => $transaction->status->value,
+        ]);
     }
 
-    /**
-     * Execute the job.
-     */
-    public function handle(): void
+    public function failed(Throwable $exception): void
     {
-        // Simula tempo de processamento, ex: integração com gateway de pagamento
-        sleep(2);
+        $transaction = $this->transaction->fresh();
 
-        $this->transaction->status = "paid";
-        $this->transaction->processed_at = now();
-        $this->transaction->save();
+        if ($transaction?->status === TransactionStatus::Processing) {
+            $transaction->transitionTo(TransactionStatus::Failed);
+        }
 
-        Log::info('Transaction processed successfully.', [
+        Log::error('Falha ao processar transação.', [
             'transaction_id' => $this->transaction->id,
-            'status' => $this->transaction->status,
+            'error' => $exception->getMessage(),
         ]);
     }
 }
